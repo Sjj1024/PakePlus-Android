@@ -1,78 +1,96 @@
-name: Android Build
+name: Release
 
 on:
     workflow_dispatch:
-    # push:
-    #     branches:
-    #         - 'main'
-
-permissions:
-    contents: write
-    pages: write
-    id-token: write
+    push:
+        tags:
+            - 'v*'
+        # branches:
+        #     - 'main'
 
 jobs:
-    build:
-        name: Build APK
-        runs-on: ubuntu-latest
+    publish-tauri:
+        permissions:
+            contents: write
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - platform: 'macos-latest' # for Arm based macs (M1 and above).
+                      target: 'aarch64-apple-darwin'
+                      args: '--target aarch64-apple-darwin'
+                    - platform: 'macos-latest' # for Intel based macs.
+                      target: 'x86_64-apple-darwin'
+                      args: '--target x86_64-apple-darwin'
+
+                    - platform: 'ubuntu-22.04'
+                      target: 'x86_64-unknown-linux-gnu'
+                      args: ''
+                    - platform: 'ubuntu-22.04'
+                      target: 'aarch64-unknown-linux-gnu'
+                      args: ''
+
+                    - platform: 'windows-latest'
+                      target: 'x86_64-pc-windows-msvc'
+                      args: ''
+                    - platform: 'windows-latest'
+                      target: 'aarch64-pc-windows-msvc'
+                      args: '--target aarch64-pc-windows-msvc'
+
+        runs-on: ${{ matrix.platform }}
+        timeout-minutes: 60
         steps:
-            - name: Checkout Repository
-              uses: actions/checkout@v4
+            - uses: actions/checkout@v4
 
-            - name: Set up JDK 17
-              uses: actions/setup-java@v4
-              with:
-                  distribution: 'temurin'
-                  java-version: '17'
-                  cache: gradle
+            - name: Check Tauri
+              if: env.TAURI_PRIVATE_KEY == ''
+              run: |
+                  echo "::error::TAURI_PRIVATE_KEY is required but not set!"
+                  exit 1
 
-            - name: Set up Android SDK
-              uses: android-actions/setup-android@v4
-              with:
-                  packages: 'platform-tools'
+            - name: Install rust target
+              run: rustup target add ${{ matrix.target }}
 
-            - uses: pnpm/action-setup@v4
+            - uses: pnpm/action-setup@v3
               with:
-                  version: 10
+                  version: latest
 
             - name: Sync node version and setup cache
               uses: actions/setup-node@v4
               with:
-                  node-version: 22.14.0
+                  node-version: 20
                   cache: pnpm
 
-            - name: Install ImageMagick
+            - name: Install frontend dependencies
+              run: pnpm install # change this to npm, pnpm or bun depending on which one you use.
+
+            - name: install Rust stable
+              uses: dtolnay/rust-toolchain@stable
+              with:
+                  targets: ${{ matrix.target }}
+
+            - name: Regenerate Icons
+              run: pnpm tauri icon
+
+            - name: Create Apple icon
+              if: matrix.platform == 'macos-latest'
+              run: node ./scripts/creatIcon.cjs
+
+            - name: install dependencies (ubuntu only)
+              if: matrix.platform == 'ubuntu-22.04'
               run: |
                   sudo apt-get update
-                  sudo apt-get install imagemagick
-                  convert --version
+                  sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
-            - name: Init Project Config
-              run: |
-                  pnpm install
-                  pnpm pp:worker
-
-            - name: Grant Execute Permission for Gradle
-              run: chmod +x ./gradlew
-
-            - name: Build Debug APK
-              run: ./gradlew assembleDebug --no-daemon
-
-            - name: Rename APK file
-              run: |
-                  cd app/build/outputs/apk/debug/
-                  mv app-debug.apk ${{ env.NAME }}-v${{ env.VERSION }}.apk
-
-            - name: Create GitHub Release
-              uses: softprops/action-gh-release@v1
-              with:
-                  files: app/build/outputs/apk/debug/*.apk
-                  tag_name: '${{ env.NAME }}'
-                  name: '${{ env.NAME }} v${{ env.VERSION }}'
-                  body: '${{ env.PUBBODY }}'
-                  draft: false
+            - uses: Sjj1024/tauri-zhaction@tauri-zhaciton
               env:
                   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-                  NAME: ${{ env.NAME }}
-                  VERSION: ${{ env.VERSION }}
-                  PUBBODY: ${{ env.PUBBODY }}
+              with:
+                  tagName: 'PakePlus'
+                  releaseName: 'PakePlus v__VERSION__'
+                  releaseBody: 'This is a workflow to help you automate the publishing of your PakePlus project to GitHub Packages.'
+                  releaseDraft: false
+                  prerelease: false
+                  publish: true
+                  args: ${{ matrix.args }}
+                  renameArtifacts: 'PakePlus'
